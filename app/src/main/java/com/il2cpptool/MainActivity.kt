@@ -120,10 +120,32 @@ class MainActivity : Activity() {
     }
 
     private fun startDump() {
-        if (metaUri == null || soUri == null) {
-            status.text = "اختر الملفين أولاً"
+        val m = metaUri
+        if (m == null) {
+            status.text = "اختر ملف global-metadata.dat أولاً"
             return
         }
-        status.text = "الواجهة جاهزة. محرك الاستخراج بنضيفه بالمرحلة القادمة."
+        try {
+            contentResolver.openInputStream(m)!!.use { s ->
+                val b = ByteArray(8)
+                if (s.read(b) < 8) {
+                    status.text = "الملف صغير جداً"
+                    return
+                }
+                val v = IntArray(8) { b[it].toInt() and 0xFF }
+                val magic = (v[3].toLong() shl 24) or (v[2].toLong() shl 16) or
+                        (v[1].toLong() shl 8) or v[0].toLong()
+                val ver = (v[7] shl 24) or (v[6] shl 16) or (v[5] shl 8) or v[4]
+                status.text = if (magic == 0xFAB11BAFL) {
+                    "ملف سليم ✅ إصدار metadata: $ver"
+                } else {
+                    "الملف غير معروف أو مشفّر ❌ (البداية: " +
+                        v.joinToString(" ") { "%02X".format(it) } + ")"
+                }
+            }
+        } catch (e: Exception) {
+            status.text = "خطأ: ${e.message}"
+        }
     }
 }
+
