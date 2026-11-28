@@ -1,8 +1,7 @@
-package dev.il2cpp.dumper
+package com.il2cpptool
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.graphics.Color
@@ -10,7 +9,6 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
-import android.provider.MediaStore
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -20,32 +18,16 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
-import java.util.zip.ZipEntry
-import java.util.zip.ZipFile
 
 class MainActivity : Activity() {
 
     // الحقوق
-    private val creditName = "YAM\u0130"
-    private val creditTiktok = "yami_sokehiro"
+    private val creditName = Credits.NAME
+    private val creditTiktok = Credits.TIKTOK
 
     private class Card(val root: LinearLayout, val title: TextView, val sub: TextView)
-
-    private class Stats {
-        val assemblies = mutableListOf<String>()
-        var classes = 0
-        var structs = 0
-        var enums = 0
-        var interfaces = 0
-        var methods = 0
-        var genericNoRva = 0
-        var fields = 0
-        val ns = HashMap<String, Int>()
-    }
 
     private lateinit var logView: TextView
     private lateinit var scroll: ScrollView
@@ -60,8 +42,6 @@ class MainActivity : Activity() {
     private var selectedLabel: String = ""
 
     private val pool = Executors.newSingleThreadExecutor()
-    private val ansi = Regex("\u001B\\[[;?\\d]*[A-Za-z]")
-    private val kindRe = Regex("\\b(enum|struct|interface|class)\\b")
     private val reqApk = 11
 
     private val prefs by lazy { getSharedPreferences("settings", MODE_PRIVATE) }
@@ -87,6 +67,24 @@ class MainActivity : Activity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
+
+        // لو التطبيق انغلق بسبب خطأ، نعرض الخطأ في الفتحة الجاية
+        val crashFile = File(filesDir, "crash.txt")
+        Thread.setDefaultUncaughtExceptionHandler { _, e ->
+            try { crashFile.writeText(android.util.Log.getStackTraceString(e)) } catch (_: Throwable) {}
+            android.os.Process.killProcess(android.os.Process.myPid())
+        }
+        if (crashFile.exists()) {
+            val tv = TextView(this).apply {
+                text = crashFile.readText()
+                setTextColor(Color.WHITE)
+                textSize = 11f
+                setPadding(dp(12), dp(40), dp(12), dp(12))
+            }
+            crashFile.delete()
+            setContentView(ScrollView(this).apply { setBackgroundColor(Color.BLACK); addView(tv) })
+            return
+        }
 
         val frame = FrameLayout(this)
         frame.layoutDirection = if (isAr) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
@@ -349,10 +347,6 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun copyEntry(z: ZipFile, e: ZipEntry, dst: File) {
-        z.getInputStream(e).use { i -> dst.outputStream().use { o -> i.copyTo(o) } }
-    }
-
     private fun doDump() {
         val t0 = System.currentTimeMillis()
         val work = File(cacheDir, "work")
@@ -385,23 +379,7 @@ class MainActivity : Activity() {
         val meta = File(work, "global-metadata.dat")
 
         log(tr("[..] Searching for files inside ${sources.size} APK file(s)...", "[..] أبحث عن الملفات داخل ${sources.size} ملف APK..."))
-        for (src in sources) {
-            ZipFile(src).use { z ->
-                val entries = z.entries().toList()
-                if (!lib.exists()) {
-                    entries.firstOrNull { it.name == "lib/arm64-v8a/libil2cpp.so" }
-                        ?.let { copyEntry(z, it, lib) }
-                }
-                if (!meta.exists()) {
-                    entries.firstOrNull { it.name.endsWith("global-metadata.dat") }
-                        ?.let { copyEntry(z, it, meta) }
-                }
-            }
-        }
-        if (!lib.exists() && nativeDir != null) {
-            val n = File(nativeDir, "libil2cpp.so")
-            if (n.canRead()) n.copyTo(lib)
-        }
+        Engine.extractFiles(sources, nativeDir, lib, meta)
 
         if (meta.exists()) status(metaCard, "✓ ${"%.1f".format(meta.length() / 1048576.0)} MB")
         else status(metaCard, tr("✗ Not found", "✗ غير موجود"))
@@ -418,161 +396,24 @@ class MainActivity : Activity() {
         out.mkdirs()
 
         log(tr("[..] Starting the engine...", "[..] تشغيل المحرك..."))
-        val p = ProcessBuilder(bin.absolutePath, lib.absolutePath, meta.absolutePath, out.absolutePath)
-            .directory(work)
-            .redirectErrorStream(true)
-            .start()
-        p.outputStream.close()
-
-        val keys = listOf(
-            "Unity Version", "Metadata Version", "IL2CPP Version",
-            "Type Definitions", "Method Definitions",
-            "CodeRegistration", "MetadataRegistration"
-        )
-        val engine = LinkedHashMap<String, String>()
-        p.inputStream.bufferedReader().forEachLine { line ->
-            val clean = ansi.replace(line, "").trim()
-            if (clean.isNotEmpty()) {
-                log(clean)
-                for (k in keys) {
-                    if (k !in engine && clean.contains("$k:")) {
-                        engine[k] = clean.trimStart { !it.isLetterOrDigit() }
-                    }
-                }
-            }
-        }
-        val code = p.waitFor()
+        val (code, engine) = Engine.run(bin, lib, meta, out, work) { log(it) }
         log(tr("[..] Engine finished with code $code", "[..] انتهى المحرك برمز $code"))
 
         val dumpCs = out.walkTopDown().firstOrNull { it.name == "dump.cs" }
         if (dumpCs == null) { log(tr("[ERR] dump.cs was not produced.", "[ERR] ما طلع dump.cs.")); return }
 
         log(tr("[..] Preparing the report...", "[..] أجهّز التقرير..."))
-        val stats = scan(dumpCs)
+        val stats = Report.scan(dumpCs)
         val secs = (System.currentTimeMillis() - t0) / 1000
         val report = File(dumpCs.parentFile, "report.txt")
-        report.writeText(buildReport(lib, meta, dumpCs, engine, stats, secs))
+        report.writeText(Report.build(isAr, selectedLabel, lib, meta, dumpCs, engine, stats, secs))
 
-        val n = export(listOf(dumpCs, report))
+        val n = Engine.export(this, listOf(dumpCs, report))
         log(tr("[OK] Saved $n files (dump.cs and report.txt) to Download/Dumper", "[OK] تم حفظ $n ملفات (dump.cs و report.txt) في Download/Dumper"))
         work.deleteRecursively()
     }
 
-    // ───────────────────────── التقرير ─────────────────────────
 
-    private fun scan(f: File): Stats {
-        val s = Stats()
-        f.bufferedReader().useLines { lines ->
-            for (line in lines) {
-                if (line.startsWith("// Image ")) {
-                    s.assemblies += line.removePrefix("// Image ").substringAfter(": ").substringBeforeLast(" - ")
-                } else if (line.startsWith("// Namespace:")) {
-                    val n = line.removePrefix("// Namespace:").trim().ifEmpty { "(global)" }
-                    s.ns[n] = (s.ns[n] ?: 0) + 1
-                } else if (line.contains("// TypeDefIndex:")) {
-                    when (kindRe.find(line)?.value) {
-                        "enum" -> s.enums++
-                        "struct" -> s.structs++
-                        "interface" -> s.interfaces++
-                        else -> s.classes++
-                    }
-                } else if (line.contains("// RVA: 0x")) {
-                    s.methods++
-                } else if (line.contains("// RVA: -1")) {
-                    s.genericNoRva++
-                } else if (line.contains("; // 0x")) {
-                    s.fields++
-                }
-            }
-        }
-        return s
-    }
-
-    private fun mb(f: File) = "%.1f MB".format(f.length() / 1048576.0)
-
-    private fun buildReport(
-        lib: File, meta: File, dump: File,
-        engine: Map<String, String>, st: Stats, secs: Long
-    ): String {
-        val sb = StringBuilder()
-        val date = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
-        sb.appendLine("==============================")
-        sb.appendLine("  IL2CPP DUMPER - " + tr("REPORT", "التقرير"))
-        sb.appendLine("  by $creditName | TikTok: $creditTiktok")
-        sb.appendLine("==============================")
-        sb.appendLine()
-        sb.appendLine(tr("Source: ", "المصدر: ") + selectedLabel)
-        sb.appendLine(tr("Date: ", "التاريخ: ") + date)
-        sb.appendLine(tr("Time taken: ${secs}s", "المدة: ${secs} ثانية"))
-        sb.appendLine()
-        sb.appendLine(tr("--- Input files ---", "--- الملفات المدخلة ---"))
-        sb.appendLine("libil2cpp.so        : ${mb(lib)}")
-        sb.appendLine("global-metadata.dat : ${mb(meta)}")
-        sb.appendLine()
-        sb.appendLine(tr("--- Engine info ---", "--- معلومات المحرك ---"))
-        if (engine.isEmpty()) sb.appendLine(tr("(not available)", "(غير متوفر)"))
-        engine.values.forEach { sb.appendLine(it) }
-        sb.appendLine()
-        sb.appendLine(tr("--- What was extracted ---", "--- ما تم استخراجه ---"))
-        sb.appendLine(tr("Assemblies: ", "المكتبات (Assemblies): ") + st.assemblies.size)
-        sb.appendLine(tr("Types in dump.cs: ", "الأنواع في dump.cs: ") + (st.classes + st.structs + st.enums + st.interfaces))
-        sb.appendLine(tr("  classes: ", "  كلاسات: ") + st.classes)
-        sb.appendLine("  structs: ${st.structs}")
-        sb.appendLine("  enums: ${st.enums}")
-        sb.appendLine("  interfaces: ${st.interfaces}")
-        sb.appendLine(tr("Methods with RVA: ", "الدوال بعنوان RVA: ") + st.methods)
-        sb.appendLine(tr("Generic methods (RVA -1): ", "دوال جنريك (RVA -1): ") + st.genericNoRva)
-        sb.appendLine(tr("Fields (approx.): ", "الحقول (تقريباً): ") + st.fields)
-        sb.appendLine(tr("dump.cs size: ", "حجم dump.cs: ") + mb(dump))
-        sb.appendLine()
-        sb.appendLine(tr("--- Top namespaces ---", "--- أكبر الـ namespaces ---"))
-        st.ns.entries.sortedByDescending { it.value }.take(10)
-            .forEach { sb.appendLine("${it.key} : ${it.value}") }
-        sb.appendLine()
-        sb.appendLine(tr("--- Assemblies (first 20) ---", "--- المكتبات (أول 20) ---"))
-        st.assemblies.take(20).forEach { sb.appendLine(it) }
-        if (st.assemblies.size > 20) {
-            val more = st.assemblies.size - 20
-            sb.appendLine(tr("... +$more more", "... و $more أخرى"))
-        }
-        sb.appendLine()
-        sb.appendLine(
-            tr(
-                "(counts come from a quick scan of dump.cs and may differ slightly)",
-                "(الأرقام من فحص سريع لـ dump.cs وقد تختلف قليلاً)"
-            )
-        )
-        return sb.toString()
-    }
-
-    // ───────────────────────── الحفظ ─────────────────────────
-
-    private fun export(files: List<File>): Int {
-        var n = 0
-        for (f in files) {
-            // امسح النسخة القديمة (لو تخصنا) عشان ما تتكرر الأسماء
-            try {
-                contentResolver.delete(
-                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                    "${MediaStore.MediaColumns.RELATIVE_PATH}=? AND ${MediaStore.MediaColumns.DISPLAY_NAME}=?",
-                    arrayOf("Download/Dumper/", f.name)
-                )
-            } catch (_: Throwable) { }
-
-            val v = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, f.name)
-                put(
-                    MediaStore.Downloads.MIME_TYPE,
-                    if (f.extension == "txt") "text/plain" else "application/octet-stream"
-                )
-                put(MediaStore.Downloads.RELATIVE_PATH, "Download/Dumper")
-            }
-            val u = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v) ?: continue
-            contentResolver.openOutputStream(u)?.use { o -> f.inputStream().use { it.copyTo(o) } }
-            n++
-        }
-        return n
-    }
 }
 
 
