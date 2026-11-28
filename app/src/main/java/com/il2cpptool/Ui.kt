@@ -1,4 +1,4 @@
-package dev.il2cpp.dumper
+package com.il2cpptool
 
 import android.animation.ValueAnimator
 import android.content.Context
@@ -18,6 +18,12 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.random.Random
+
+/** الحقوق */
+object Credits {
+    const val NAME = "YAM\u0130"
+    const val TIKTOK = "yami_sokehiro"
+}
 
 /** ألوان التطبيق: بنفسجي غامق مع أسود */
 object Theme {
@@ -71,6 +77,7 @@ class AnimatedBackground(ctx: Context) : View(ctx) {
     }
 
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+        if (w <= 0 || h <= 0) return
         blobR = max(w, h) * 0.6f
         fun g(a: Int, r: Int, gr: Int, b: Int): Shader = RadialGradient(
             0f, 0f, blobR,
@@ -188,3 +195,4 @@ class LogoView(ctx: Context, private val spin: Boolean = false) : View(ctx) {
         }
     }
 }
+
